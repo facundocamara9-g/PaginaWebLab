@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Caja Fuerte con Arduino Uno</title>
+
+  <!-- FUENTES -->
+  <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600&family=Roboto:wght@400&display=swap" rel="stylesheet">
+
+  <!-- ARCHIVO CSS EXTERNO -->
+  <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+
+  <header>
+    <h1>Proyecto: Caja Fuerte con Arduino Uno</h1>
+  </header>
+
+  <section>
+    <h2>Introducción</h2>
+    <p>
+      Este proyecto consiste en una <strong>caja fuerte electrónica</strong> controlada por una placa <strong>Arduino Uno</strong>.
+      Permite abrir y cerrar una puerta mediante un <strong>código numérico</strong> que se introduce en un teclado.
+      Si el código es correcto, el sistema activa un motor para desbloquear la caja.
+    </p>
+  </section>
+
+  <section>
+    <h2>Objetivo</h2>
+    <p>
+      El objetivo es crear un <strong>sistema de seguridad simple</strong> que simule una caja fuerte real, utilizando electrónica y programación básica.
+    </p>
+  </section>
+
+  <section>
+    <h2>Materiales utilizados</h2>
+    <ul>
+      <li>Protoboard</li>
+ <img src="protoboard1.jpg" alt="foto de la protoboard">
+
+      <li>Arduino Uno</li>
+ <img src="arduino1.jpg" alt="foto arduino">
+
+      <li>Pantalla LCD 16x2</li>
+ <img src="pantalla.jpg" alt="foto pantalla">
+      <li>Teclado matricial 4x4</li>
+ <img src="teclado.jpg" alt="foto teclado">
+      <li>Motor de 9 kg</li>
+ <img src="motor.jpg" alt="foto motor">
+     
+      <li>17 cables</li>
+ <img src="cables.jpg" alt="foto cables">
+ 
+    </ul>
+  </section>
+
+  <section>
+    <h2>Funcionamiento</h2>
+    <p>
+      1. El usuario ingresa un código en el teclado.<br>
+      2. El Arduino compara el código con el guardado.<br>
+      3. Si es correcto, el motor abre la caja.<br>
+      4. Si es incorrecto, la caja permanece cerrada.<br>
+      5. El sistema vuelve al estado bloqueado después de unos segundos.
+    </p>
+
+    <div class="imagen">
+      <img src="fotocaja.png" alt="Esquema Arduino">
+      <p><em>Esquema de conexión de la caja fuerte.</em></p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Características principales</h2>
+    <ul>
+      <li>Código programable.</li>
+      <li>Apertura automática mediante motor.</li>
+      <li>Pantalla LCD para instrucciones.</li>
+      <li>Componentes económicos.</li>
+      <li>Diseño educativo.</li>
+    </ul>
+  </section>
+
+
+  <section>
+<h2>El codigo que usamos</h2>
+<p>
+// --- LIBRERÍAS --- <br>
+#include <LiquidCrystal_PCF8574.h><br>
+#include <Wire.h><br>
+#include <Servo.h><br>
+#include <Keypad.h> <br>
+
+// ======== CONFIGURACIÓN GENERAL ======== <br>
+
+// --- LCD I2C --- <br>
+#define I2C_ADDR 0x27        // Dirección I2C del LCD (0x27 o 0x3F son comunes)<br>
+LiquidCrystal_PCF8574 lcd(I2C_ADDR);<br>
+
+// --- Keypad 4x4 ---<br>
+const byte ROWS = 4;<br>
+const byte COLS = 4;<br>
+char keys[ROWS][COLS] = {<br>
+  {'1','2','3','A'}, // A = Cambiar PIN<br>
+  {'4','5','6','B'}, // B = Sin uso<br>
+  {'7','8','9','C'}, // C = Sin uso<br>
+  {'*','0','#','D'}  // * = Borrar / Cancelar, # = Confirmar, D = Sin uso<br>
+};
+// Pines del Arduino conectados al Keypad<br>
+byte rowPins[ROWS] = {2, 3, 4, 5};   <br>
+byte colPins[COLS] = {6, 7, 8, 9};   <br>
+Keypad keypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);<br>
+
+// --- Servo ---<br>
+Servo lockServo;<br>
+const int servoPin = 10;<br>
+const int SERVO_LOCK_ANGLE = 0;   // Posición cerrada (0°)<br>
+const int SERVO_OPEN_ANGLE = 90;  // Posición abierta (90°)<br>
+const unsigned long OPEN_TIME_MS = 5000; // 5 segundos abierta<br>
+
+// --- Sensor de Puerta (Opcional) ---<br>
+// Conectar un pin a GND y el otro al pin 11.<br>
+const int doorSensorPin = 11; // Si no se usa, setear en -1<br>
+
+// --- Buzzer (Opcional) ---<br>
+const int buzzerPin = 12;      // Si no se usa, setear en -1 o dejar desconectado<br>
+
+// --- Seguridad y Lógica ---<br>
+String secretCode = "1234";    // Código maestro inicial<br>
+String inputBuffer = "";       // Almacena la entrada del usuario<br>
+String newPinBuffer = "";      // Almacena el nuevo PIN durante el cambio<br>
+
+const int INTENTOS_MAX = 3;<br>
+int intentos = 0;<br>
+bool lockedOut = false;v<br>
+unsigned long lockoutUntil = 0;<br>
+const unsigned long LOCKOUT_MS = 20000; // 20 segundos de bloqueo<br>
+
+// --- Estados de la Caja ---<br>
+bool isOpen = false;<br>
+unsigned long openedAt = 0;<br>
+
+// Definimos los estados de la máquina (para el cambio de PIN)<br>
+enum State { <br>
+  ST_LOCKED,         // Estado normal, esperando PIN<br>
+  ST_CHANGE_NEW,     // Esperando que se ingrese el NUEVO pin<br>
+  ST_CHANGE_CONFIRM  // Esperando que se RE-INGRESE el nuevo pin<br>
+};<br>
+State currentState = ST_LOCKED; // Estado inicial<br>
+
+// =================== SETUP ===================<br>
+void setup() {<br>
+  Serial.begin(9600);<br>
+
+  // Iniciar LCD<br>
+  // CORRECCIÓN: Tu librería usa .begin() y .setBacklight()<br>
+  lcd.begin(16, 2); // (16 columnas, 2 filas)<br>
+  lcd.setBacklight(true);<br>
+  lcd.clear();<br>
+  
+  mostrarMensaje("Caja Fuerte", "Iniciando...", 1000);<br>
+  
+  // Iniciar Servo<br>
+  lockServo.attach(servoPin);<br>
+  cerrarCaja(false); // Cerramos la caja al iniciar, sin mensaje delay<br>
+
+  // Iniciar Sensor de Puerta (si está definido)<br>
+  if (doorSensorPin >= 0) {<br>
+    pinMode(doorSensorPin, INPUT_PULLUP); <br>
+  }<br>
+
+  // Iniciar Buzzer (si está definido)<br>
+  if (buzzerPin >= 0) {<br>
+    pinMode(buzzerPin, OUTPUT);<br>
+    digitalWrite(buzzerPin, LOW);<br>
+  }<br>
+
+  // Mensaje de bienvenida final<br>
+  mostrarMensaje("Ingrese PIN:", "", 0);<br>
+}<br>
+
+// =================== LOOP ===================<br>
+void loop() {<br>
+  
+  // 1. Manejo del bloqueo por intentos fallidos<br>
+  if (lockedOut) {<br>
+    if (millis() < lockoutUntil) {<br>
+      // Aún bloqueado, mostrar tiempo restante<br>
+      unsigned long remaining = (lockoutUntil - millis()) / 1000;<br>
+      lcd.setCursor(0,0);<br>
+      lcd.print("BLOQUEADO       ");<br>
+      lcd.setCursor(0,1);<br>
+      lcd.print("Espere: ");<br>
+      lcd.print(remaining);<br>
+      lcd.print("s   ");<br>
+      delay(200); // Pequeño delay para no saturar el LCD<br>
+      return; // Salir del loop temprano<br>
+    } else {<br>
+      // Fin del bloqueo<br>
+      lockedOut = false;<br>
+      intentos = 0;<br>
+      mostrarMensaje("Bloqueo Finaliz.", "Ingrese PIN:", 1000);<br>
+      inputBuffer = "";<br>
+    }<br>
+  }<br>
+
+  // 2. Manejo del sensor de puerta (si está activado)<br>
+  if (doorSensorPin >= 0) {<br>
+    // (Asumimos PULLUP: LOW = CERRADO, HIGH = ABIERTO)<br>
+    bool doorClosed = (digitalRead(doorSensorPin) == LOW); <br>
+    
+    static bool lastDoorState = true; // true=cerrado<br>
+    
+    if (!doorClosed && lastDoorState && !isOpen) {<br>
+      // !ALERTA! La puerta se abrió (transición de cerrado a abierto) <br>
+      // mientras la caja ESTABA CERRADA (isOpen == false)<br>
+      if (buzzerPin >= 0) { <br>
+        tone(buzzerPin, 2000, 500); // Sonido de alerta agudo<br>
+      }<br>
+      mostrarMensaje("!ALERTA!", "PUERTA FORZADA", 2000);<br>
+      mostrarMensaje("Ingrese PIN:", "", 0);<br>
+    }
+    lastDoorState = doorClosed; // Guardamos el estado actual<br>
+  }<br>
+
+  // 3. Leer el teclado<br>
+  char k = keypad.getKey();<br>
+  if (k) {<br>
+    // Si se presionó una tecla, la manejamos según el estado actual<br>
+    switch (currentState) {<br>
+      case ST_LOCKED:<br>
+        handleKeyLocked(k);<br>
+        break;<br>
+      case ST_CHANGE_NEW:<br>
+        handleKeyChangeNew(k);<br>
+        break;<br>
+      case ST_CHANGE_CONFIRM:<br>
+        handleKeyChangeConfirm(k);<br>
+        break;<br>
+    }<br>
+  }<br>
+
+  // 4. Control del tiempo de apertura<br>
+  if (isOpen && (millis() - openedAt >= OPEN_TIME_MS)) {<br>
+    cerrarCaja(true); // Cerrar después del tiempo (con mensaje)<br>
+  }<br>
+} // Fin del loop()<br>
+
+// =================== MANEJO DE TECLAS ===================<br>
+
+/**<br>
+ * Maneja las teclas en el estado normal (ST_LOCKED)<br>
+ */<br>
+void handleKeyLocked(char k) {<br>
+  if (k == '*') {<br>
+    // Borrar último caracter<br>
+    if (inputBuffer.length() > 0) {<br>
+      inputBuffer.remove(inputBuffer.length() - 1);<br>
+      actualizarDisplayEntrada();<br>
+    }<br>
+  } <br>
+  else if (k == '#') {<br>
+    // Confirmar PIN<br>
+    if (inputBuffer.length() == 0) return; // No hacer nada si está vacío<br>
+    
+    if (inputBuffer == secretCode) {<br>
+      accesoConcedido();<br>
+    } else {<br>
+      accesoDenegado();<br>
+    }<br>
+    inputBuffer = ""; // Limpiar buffer después de intentar<br>
+    actualizarDisplayEntrada();<br>
+  } <br>
+  else if (k == 'A') {<br>
+    // Iniciar secuencia de CAMBIO DE PIN<br>
+    currentState = ST_CHANGE_NEW;<br>
+    inputBuffer = "";<br>
+    newPinBuffer = "";<br>
+    mostrarMensaje("NUEVO PIN:", "", 0);<br>
+    actualizarDisplayEntrada();<br>
+    if (buzzerPin >= 0) tone(buzzerPin, 800, 50); // Beep corto<br>
+  } <br>
+  else if (k == 'B' || k == 'C' || k == 'D') {<br>
+    // Teclas sin uso<br>
+    if (buzzerPin >= 0) tone(buzzerPin, 200, 100); // Beep grave (error)<br>
+  } <br>
+  else {<br>
+    // Es un número, añadir al buffer<br>
+    inputBuffer += k;<br>
+    actualizarDisplayEntrada();<br>
+  }<br>
+}<br>
+
+/**<br>
+ * Maneja las teclas al ingresar el NUEVO PIN (ST_CHANGE_NEW)<br>
+ */<br>
+void handleKeyChangeNew(char k) {<br>
+  if (k == '*') {<br>
+    // CANCELAR cambio de PIN<br>
+    currentState = ST_LOCKED;<br>
+    inputBuffer = "";<br>
+    newPinBuffer = "";<br>
+    mostrarMensaje("Cambio Cancelado", "Ingrese PIN:", 1000);<br>
+    return;<br>
+  }<br>
+  else if (k == '#') {<br>
+    // Confirmar NUEVO PIN<br>
+    if (inputBuffer.length() < 4) { // Requerir un PIN de al menos 4 dígitos<br>
+      mostrarMensaje("PIN muy corto", "Min 4 digitos", 1000);<br>
+      mostrarMensaje("NUEVO PIN:", "", 0);<br>
+      inputBuffer = ""; // Limpiar para reintentar<br>
+    } else {<br>
+      newPinBuffer = inputBuffer; // Guardamos el nuevo pin temporalmente<br>
+      inputBuffer = "";<br>
+      currentState = ST_CHANGE_CONFIRM;<br>
+      mostrarMensaje("Confirme PIN:", "", 0);<br>
+    }<br>
+    actualizarDisplayEntrada();<br>
+  }<br>
+  else if (isDigit(k)) {<br>
+    // Es un número<br>
+    inputBuffer += k;<br>
+    actualizarDisplayEntrada();<br>
+  }<br>
+  // Ignorar 'A', 'B', 'C', 'D'<br>
+}<br>
+
+/**<br>
+ * Maneja las teclas al CONFIRMAR el nuevo PIN (ST_CHANGE_CONFIRM)<br>
+ */<br>
+void handleKeyChangeConfirm(char k) {<br>
+  if (k == '*') {<br>
+    // CANCELAR cambio de PIN<br>
+    currentState = ST_LOCKED;<br>
+    inputBuffer = "";<br>
+    newPinBuffer = "";<br>
+    mostrarMensaje("Cambio Cancelado", "Ingrese PIN:", 1000);<br>
+    return;<br>
+  }<br>
+  else if (k == '#') {<br>
+    // Confirmar la REPETICIÓN del PIN<br>
+    if (inputBuffer == newPinBuffer) {<br>
+      // ÉXITO!<br>
+      secretCode = newPinBuffer;<br>
+      currentState = ST_LOCKED;<br>
+      inputBuffer = "";<br>
+      newPinBuffer = "";<br>
+      if (buzzerPin >= 0) { tone(buzzerPin, 1500, 100); delay(120); tone(buzzerPin, 1500, 100); }<br>
+      mostrarMensaje("PIN Actualizado!", "Ingrese PIN:", 1500);<br>
+    } else {<br>
+      // FALLO! No coinciden<br>
+      currentState = ST_LOCKED;<br>
+      inputBuffer = "";<br>
+      newPinBuffer = "";<br>
+      if (buzzerPin >= 0) { tone(buzzerPin, 200, 500); }<br>
+      mostrarMensaje("PIN no coincide", "Intente de nuevo", 1500);<br>
+      mostrarMensaje("Ingrese PIN:", "", 0);<br>
+    }<br>
+    return;<br>
+  }
+  else if (isDigit(k)) {<br>
+    // Es un número<br>
+    inputBuffer += k;<br>
+    actualizarDisplayEntrada();<br>
+  }<br>
+  // Ignorar 'A', 'B', 'C', 'D'<br>
+}<br>
+
+
+// =================== FUNCIONES AUXILIARES ===================<br>
+
+/**<br>
+ * Muestra asteriscos en la 2da línea del LCD según el inputBuffer<br>
+ */<br>
+void actualizarDisplayEntrada() {<br>
+  lcd.setCursor(0, 1);<br>
+  String mask = "";<br>
+  for (unsigned int i = 0; i < inputBuffer.length() && i < 16; i++) {<br>
+    mask += '*';<br>
+  }<br>
+  lcd.print(mask);<br>
+  
+  // Limpiar el resto de la línea<br>
+  for (int i = mask.length(); i < 16; i++) {<br>
+    lcd.print(' ');<br>
+  }<br>
+}<br>
+
+/**<br>
+ * Acciones al ingresar el PIN correcto<br>
+ */<br>
+void accesoConcedido() {<br>
+  intentos = 0;<br>
+  mostrarMensaje("Acceso Concedido", "Abriendo...", 500);<br>
+  abrirCaja();<br>
+}<br>
+
+/**<br>
+ * Acciones al ingresar un PIN incorrecto<br>
+ */<br>
+void accesoDenegado() {<br>
+  intentos++;<br>
+  inputBuffer = ""; // Limpiar buffer para que no se vea<br>
+  
+  if (buzzerPin >= 0) {<br>
+    // CORRECCIÓN: Esta línea tenía caracteres 'stray'. Se limpió.<br>
+    tone(buzzerPin, 300, 200); delay(250); tone(buzzerPin, 300, 200);<br>
+  }<br>
+
+  lcd.clear();<br>
+  lcd.setCursor(0, 0);<br>
+  lcd.print("Acceso Denegado");<br>
+  lcd.setCursor(0, 1);<br>
+  
+  if (intentos >= INTENTOS_MAX) {<br>
+    lcd.print("BLOQUEADO!");<br>
+    lockedOut = true;<br>
+    lockoutUntil = millis() + LOCKOUT_MS;<br>
+    delay(1000); // Mostrar "BLOQUEADO" antes de empezar la cuenta<br>
+  } else {<br>
+    lcd.print("Intentos: ");<br>
+    lcd.print(intentos);<br>
+    lcd.print("/");<br>
+    lcd.print(INTENTOS_MAX);<br>
+    delay(1000);<br>
+    mostrarMensaje("Ingrese PIN:", "", 0);<br>
+  }<br>
+}<br>
+
+/**<br>
+ * Mueve el servo para ABRIR la caja<br>
+ */<br>
+void abrirCaja() {<br>
+  lockServo.write(SERVO_OPEN_ANGLE);<br>
+  isOpen = true;<br>
+  openedAt = millis();<br>
+}<br>
+
+/**<br>
+ * Mueve el servo para CERRAR la caja<br>
+ */<br>
+void cerrarCaja(bool mostrarMsg) {<br>
+  lockServo.write(SERVO_LOCK_ANGLE);<br>
+  isOpen = false;<br>
+  if (mostrarMsg) {<br>
+    mostrarMensaje("Caja Cerrada", "Ingrese PIN:", 1000);<br>
+  }<br>
+}<br>
+
+/**<br>
+ * Función helper para mostrar mensajes en el LCD<br>
+ */<br>
+void mostrarMensaje(String l1, String l2, int pausa) {<br>
+  lcd.clear();<br>
+  lcd.setCursor(0, 0);<br>
+  lcd.print(l1);<br>
+  lcd.setCursor(0, 1);<br>
+  lcd.print(l2);<br>
+  if (pausa > 0) {<br>
+    delay(pausa);<br>
+  }<br>
+}</p>
+  <section>
+    <h2>Conclusión</h2>
+    <p>
+      La caja fuerte con Arduino demuestra cómo unir <strong>programación y electrónica</strong> para crear un sistema funcional de seguridad.
+    </p>
+  </section>
+
+  <footer>
+    Proyecto realizado por <strong>Lisandro Cortez, Bautista Bas, Julián Díaz, Facundo Cámara y Martina Villarreal.</strong>
+  </footer>
+
+</body>
+</html>
